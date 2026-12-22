@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ajedrez Online</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --text: #f8fafc;
+      --gold: #eab308;
+      --light: #f1f5f9;
+      --dark: #334155;
+      --accent: #38bdf8;
+    }
+    body {
+      margin: 0;
+      font-family: system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: grid;
+      place-items: center;
+      min-height: 100vh;
+      padding: 16px;
+    }
+    .app {
+      width: min(920px, 100%);
+      display: grid;
+      grid-template-columns: 1fr 300px;
+      gap: 16px;
+    }
+    @media (max-width: 760px) {
+      .app { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--panel);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .board {
+      display: grid;
+      grid-template-columns: repeat(8, 1fr);
+      aspect-ratio: 1;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .sq {
+      display: grid;
+      place-items: center;
+      font-size: clamp(22px, 5vw, 42px);
+      cursor: pointer;
+      user-select: none;
+    }
+    .sq.light { background: var(--light); color: #0f172a; }
+    .sq.dark { background: var(--dark); color: #f8fafc; }
+    .sq.selected { outline: 3px solid var(--accent); outline-offset: -3px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+    input, button, select {
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid #475569;
+      background: #0f172a;
+      color: var(--text);
+    }
+    button { background: var(--accent); color: #0f172a; font-weight: 700; cursor: pointer; border: none; }
+    .lock { color: var(--gold); font-weight: 700; }
+    .chat-box { height: 150px; overflow: auto; background: #0f172a; padding: 8px; border-radius: 8px; font-size: 13px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <section class="card">
+      <div class="row" style="justify-content:space-between;align-items:center;">
+        <strong>Ajedrez Multijugador</strong>
+        <span id="statusText">Turno: blancas</span>
+      </div>
+      <div id="board" class="board"></div>
+      <div class="row">
+        <button id="resetLocalBtn" type="button">Reiniciar tablero</button>
+        <select id="themeSelect">
+          <option value="classic">Tema Clásico</option>
+          <option value="amber">Tema Ámbar</option>
+        </select>
+      </div>
+    </section>
+
+    <aside class="card">
+      <div id="authBox">
+        <h3>Cuenta</h3>
+        <input id="emailInput" type="email" placeholder="Correo" />
+        <input id="passInput" type="password" placeholder="Contraseña" />
+        <input id="handleInput" type="text" placeholder="@usuario (solo al crear)" />
+        <div class="row">
+          <button id="loginEmailBtn" type="button">Entrar</button>
+          <button id="registerEmailBtn" type="button">Crear cuenta</button>
+          <button id="googleBtn" type="button">Google</button>
+        </div>
+      </div>
+
+      <div id="profileBox" class="hidden">
+        <div class="row" style="justify-content:space-between;">
+          <span><strong id="profileHandle">@jugador</strong> <span class="lock" title="Bloqueado">🔒</span></span>
+          <button id="logoutBtn" type="button">Salir</button>
+        </div>
+        <hr />
+        <h4>Sala (5 caracteres)</h4>
+        <div class="row">
+          <button id="createRoomBtn" type="button">Crear sala</button>
+          <input id="roomCodeInput" maxlength="5" placeholder="ABC12" style="width:90px;text-transform:uppercase;" />
+          <button id="joinRoomBtn" type="button">Entrar</button>
+        </div>
+        <p id="roomInfo">Sin sala activa</p>
+
+        <div id="chatBox" class="chat-box"></div>
+        <div class="row">
+          <input id="chatInput" placeholder="Mensaje..." style="flex:1;" />
+          <button id="sendChatBtn" type="button">Enviar</button>
+        </div>
+
+        <div class="row">
+          <input id="targetUidInput" placeholder="UID rival para moderar" style="flex:1;" />
+          <button id="blockBtn" type="button">Bloquear</button>
+          <button id="reportBtn" type="button">Reportar</button>
+        </div>
+      </div>
+
+      <div id="adminPanel" class="hidden">
+        <hr />
+        <h4>Panel Admin (verificado por token)</h4>
+        <p style="font-size:12px;color:#cbd5e1;">
+          La lectura de reportes y el cambio de mantenimiento deben hacerse desde Cloud Functions con Admin SDK.
+        </p>
+      </div>
+    </aside>
+  </div>
+
+  <script type="module">
+    import {
+      auth, googleProvider, onAuthStateChanged,
+      signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut,
+      ensureUserProfile, getSystemStatus, createRoom, joinRoom, subscribeRoom,
+      pushMove, sendRoomChat, blockPlayer, submitReport
+    } from './firebase.js';
+
+    const START_BOARD = [
+      'r','n','b','q','k','b','n','r',
+      'p','p','p','p','p','p','p','p',
+      '','','','','','','','',
+      '','','','','','','','',
+      '','','','','','','','',
+      '','','','','','','','',
+      'P','P','P','P','P','P','P','P',
+      'R','N','B','Q','K','B','N','R'
+    ];
+    const GLYPHS = {
+      K:'♔', Q:'♕', R:'♖', B:'♗', N:'♘', P:'♙',
+      k:'♚', q:'♛', r:'♜', b:'♝', n:'♞', p:'♟'
+    };
+
+    let board = [...START_BOARD];
+    let turn = 'w';
+    let selected = null;
+    let currentUser = null;
+    let activeRoom = null;
+    let unsubscribeRoom = null;
+
+    const boardEl = document.getElementById('board');
+    const statusEl = document.getElementById('statusText');
+
+    function renderBoard() {
+      boardEl.innerHTML = '';
+      board.forEach((piece, idx) => {
+        const r = Math.floor(idx / 8);
+        const c = idx % 8;
+        const sq = document.createElement('div');
+        sq.className = `sq ${(r + c) % 2 === 0 ? 'light' : 'dark'} ${selected === idx ? 'selected' : ''}`;
+        sq.textContent = GLYPHS[piece] || '';
+        sq.onclick = () => onSquareClick(idx);
+        boardEl.appendChild(sq);
+      });
+      statusEl.textContent = `Turno: ${turn === 'w' ? 'blancas' : 'negras'}`;
+    }
+
+    async function onSquareClick(idx) {
+      const piece = board[idx];
+      if (selected === null) {
+        if (!piece) return;
+        const isWhite = piece === piece.toUpperCase();
+        if ((turn === 'w' && !isWhite) || (turn === 'b' && isWhite)) return;
+        selected = idx;
+        renderBoard();
+        return;
+      }
+      if (selected === idx) {
+        selected = null;
+        renderBoard();
+        return;
+      }
+      const nextBoard = [...board];
+      nextBoard[idx] = nextBoard[selected];
+      nextBoard[selected] = '';
+      const nextTurn = turn === 'w' ? 'b' : 'w';
+      selected = null;
+
+      if (activeRoom) {
+        await pushMove(activeRoom, nextBoard, nextTurn);
+      } else {
+        board = nextBoard;
+        turn = nextTurn;
+        renderBoard();
+      }
+    }
+
+    document.getElementById('themeSelect').onchange = (e) => {
+      if (e.target.value === 'amber') {
+        document.documentElement.style.setProperty('--light', '#fef3c7');
+        document.documentElement.style.setProperty('--dark', '#92400e');
+      } else {
+        document.documentElement.style.setProperty('--light', '#f1f5f9');
+        document.documentElement.style.setProperty('--dark', '#334155');
+      }
+    };
+
+    document.getElementById('resetLocalBtn').onclick = () => {
+      board = [...START_BOARD];
+      turn = 'w';
+      selected = null;
+      renderBoard();
+    };
+
+    const email = () => document.getElementById('emailInput').value.trim();
+    const pass = () => document.getElementById('passInput').value;
+
+    document.getElementById('loginEmailBtn').onclick = () => signInWithEmailAndPassword(auth, email(), pass());
+    document.getElementById('registerEmailBtn').onclick = async () => {
+      const cred = await createUserWithEmailAndPassword(auth, email(), pass());
+      await ensureUserProfile(cred.user, document.getElementById('handleInput').value);
+    };
+    document.getElementById('googleBtn').onclick = () => signInWithPopup(auth, googleProvider);
+    document.getElementById('logoutBtn').onclick = () => signOut(auth);
+
+    function bindRoom(code) {
+      if (unsubscribeRoom) unsubscribeRoom();
+      activeRoom = code;
+      document.getElementById('roomInfo').textContent = `Sala activa: ${code}`;
+      unsubscribeRoom = subscribeRoom(code, (room) => {
+        board = room.board || [...START_BOARD];
+        turn = room.turn || 'w';
+        renderBoard();
+        const chatBox = document.getElementById('chatBox');
+        chatBox.innerHTML = (room.chat || [])
+          .map(m => `<div><strong>${m.senderUid.slice(0, 6)}:</strong> ${m.text}</div>`)
+          .join('');
+        chatBox.scrollTop = chatBox.scrollHeight;
+      });
+    }
+
+    document.getElementById('createRoomBtn').onclick = async () => {
+      if (!currentUser) return;
+      const code = await createRoom(currentUser.uid, START_BOARD);
+      bindRoom(code);
+    };
+
+    document.getElementById('joinRoomBtn').onclick = async () => {
+      if (!currentUser) return;
+      const code = await joinRoom(document.getElementById('roomCodeInput').value, currentUser.uid);
+      bindRoom(code);
+    };
+
+    document.getElementById('sendChatBtn').onclick = async () => {
+      if (!currentUser || !activeRoom) return;
+      const input = document.getElementById('chatInput');
+      await sendRoomChat(activeRoom, currentUser.uid, input.value);
+      input.value = '';
+    };
+
+    document.getElementById('blockBtn').onclick = async () => {
+      const target = document.getElementById('targetUidInput').value.trim();
+      if (currentUser && target) await blockPlayer(currentUser.uid, target);
+    };
+
+    document.getElementById('reportBtn').onclick = async () => {
+      const target = document.getElementById('targetUidInput').value.trim();
+      if (currentUser && target) await submitReport(currentUser.uid, target, activeRoom, 'conducta');
+    };
+
+    onAuthStateChanged(auth, async (user) => {
+      currentUser = user;
+      document.getElementById('authBox').classList.toggle('hidden', !!user);
+      document.getElementById('profileBox').classList.toggle('hidden', !user);
+      if (!user) return;
+
+      const profile = await ensureUserProfile(user);
+      document.getElementById('profileHandle').textContent = `@${profile.username}`;
+
+      const tokenResult = await user.getIdTokenResult();
+      document.getElementById('adminPanel').classList.toggle('hidden', !tokenResult.claims.admin);
+
+      const sys = await getSystemStatus();
+      if (sys.maintenance && !tokenResult.claims.admin) {
+        statusEl.textContent = 'Servidor en mantenimiento';
+      }
+    });
+
+    renderBoard();
+  </script>
+</body>
+</html>
